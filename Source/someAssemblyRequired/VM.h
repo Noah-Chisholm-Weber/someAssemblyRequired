@@ -96,30 +96,32 @@ struct FinstructionDefinition : public FTableRowBase
 	}
 
 	FString toString() const {
-		FString toReturn = base + " ";
+		FString toReturn = base;
 		for (const Fparameter& param : params) {
+			toReturn += TEXT(" ");
 			switch (param.type)
 			{
 			case EparameterType::addr:
-				toReturn += "{P|R}<id>";
+				toReturn += TEXT("<ADDR>");
 				break;
 			case EparameterType::value:
-				toReturn += "<int>";
+				toReturn += TEXT("<INT>");
 				break;
 			case EparameterType::label:
-				toReturn += "label";
+				toReturn += TEXT("<LABEL>");
 				break;
 			case EparameterType::addrOrValue:
-				toReturn += "{P|R}<id> | <int>";
+				toReturn += TEXT("<SRC>");
 				break;
 			default:
+				toReturn += TEXT("<UNKNOWN>");
 				break;
 			}
 		}
 		return toReturn;
 	}
 
-	bool getIsAvailable() {
+	bool getIsAvailable() const {
 		return isUnlocked && isActive;
 	}
 };
@@ -390,7 +392,6 @@ private:
 	void writePort(uint8 port, int32 value);
 	void writeValue(FopperandValue location, int32 value);
 
-	bool verifyLine(FString line, FcompiledInstruction& instruction, int32 lineNumber);
 	bool verifyLine2(FString line, FcompiledInstruction& compiledInstruction, int32 lineNumber, TMap<FString, uint32>& labelMap, TMap<uint32, FString>& reverseLabelMap);
 
 	bool executeInstruction(FcompiledInstruction& instruction);
