@@ -1,0 +1,49 @@
+Some Assembly Required
+
+
+Developed and Created by:
+
+Noah Chrisholm
+Logan Hanks
+Byron Keck
+
+
+
+GAME ENGINE
+
+
+someAssemblyRequired uses Unreal® Engine. Unreal® is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere.
+ 
+Unreal® Engine, Copyright 1998 – 2026, Epic Games, Inc. All rights reserved.
+
+
+
+MUSIC AND SOUND EFFECTS
+
+
+All sounds are from freesound.org and released under Creative Commons 0 (https://creativecommons.org/publicdomain/zero/1.0/). Thank you to:
+ 
+josefpres, "Piano loops 006 efect 2 octave long loop 120 bpm"
+https://freesound.org/s/727917/
+ 
+SignatureSoundsOrg, "Low_Hum_UI_Click_11"
+https://freesound.org/s/881018/
+ 
+SignatureSoundsOrg, "Starry_UI_Click_65"
+https://freesound.org/s/876012/
+ 
+Mediasaur, "Login_Jingle"
+https://freesound.org/s/789040/
+ 
+Vein_Adams, "User Interface, Beep, Error, 404, Glitch"
+https://freesound.org/s/713179/
+ 
+andy12w12w, "UI_sci fi sound.wav"
+https://freesound.org/s/572903/
+ 
+Qvantor, "Corrupted Error Beep"
+https://freesound.org/s/881748/
+ 
+Mediasaur, "Error_SFX"
+https://freesound.org/s/789037/
+
