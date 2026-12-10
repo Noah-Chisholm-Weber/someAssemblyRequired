@@ -21,7 +21,7 @@ UVM::UVM() {
 
 int UVM::readRegister(uint32 reg) {
 	if (registers.IsValidIndex(reg)) return registers[reg];
-	else raiseInterrupt(FString::Printf(TEXT("%d is not a valid register! This machine only has registers 0-%d"), reg, maxReg ));
+	else raiseInterrupt(FString::Printf(TEXT("Register R%u does not exist on this machine. Available registers: R0 through R%u."), reg, maxReg ));
 	return -1;
 }
 
@@ -29,14 +29,14 @@ int UVM::readPort(uint8 port) {
 	FPort* validPort = ports.Find(port);
 	if (validPort) {
 		if (((uint8)validPort->rwFlags & (uint8)EReadWriteEnable::read) == 0) {
-			raiseInterrupt(FString::Printf(TEXT("Attempting to read from a write only port, port number: %d!"), port));
+			raiseInterrupt(FString::Printf(TEXT("Cannot read from P%d because it is a write-only port."), port));
 			return -1;
 		}
 		stateChanged.Broadcast();
 		if (validPort->myData.Num() > 0) return validPort->myData.Pop();
-		raiseInterrupt(FString::Printf(TEXT("Attempting to read from an empty port, port number: %d!"), port));
+		raiseInterrupt(FString::Printf(TEXT("Cannot read from P%d because it contains no remaining values."), port));
 		return -1;
-	} else raiseInterrupt(FString::Printf(TEXT("%d is not a valid port! This machine only supports ports 0-%d"), port, maxPort));
+	} else raiseInterrupt(FString::Printf(TEXT("Port P%d does not exist on this machine. Available ports: P0 through P%d."), port, maxPort));
 	return -1;
 }
 
@@ -63,20 +63,20 @@ void UVM::writeRegister(uint32 reg, int32 value) {
 	if (registers.IsValidIndex(reg)) {
 		registers[reg] = value;
 		stateChanged.Broadcast();
-	} else raiseInterrupt(FString::Printf(TEXT("%d is not a valid register! This machine only has registers 0-%d"), reg, maxReg));
+	} else raiseInterrupt(FString::Printf(TEXT("Register R%u does not exist on this machine. Available registers: R0 through R%u."), reg, maxReg));
 }
 
 void UVM::writePort(uint8 port, int32 value) {
 	FPort* validPort = ports.Find(port);
 	if (validPort) {
 		if (((uint8)validPort->rwFlags & (uint8)EReadWriteEnable::write) == 0) {
-			raiseInterrupt(FString::Printf(TEXT("Attempting to write to a read only port, port number: %d!"), port));
+			raiseInterrupt(FString::Printf(TEXT("Cannot write to P%d because it is a read-only port."), port));
 		}
 		else {
 			validPort->myData.Push(value);
 			stateChanged.Broadcast();
 		}
-	} else raiseInterrupt(FString::Printf(TEXT("%d is not a valid port! This machine only supports ports 0-%d"), port, maxPort));
+	} else raiseInterrupt(FString::Printf(TEXT("Port P%d does not exist on this machine. Available ports: P0 through P%d."), port, maxPort));
 }
 
 void UVM::writeValue(FopperandValue location, int32 value) {
@@ -117,16 +117,21 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 	FinstructionDefinition* validDef = nullptr;
 	FString base;
 
+	auto reportError = [&](const FText& message) {
+		UE_LOG(LogVM, Warning, TEXT("Compile error on line %d (%s): %s"), lineNumber + 1, *line, *message.ToString());
+		errorEvent.Broadcast(FCompileError(message, lineNumber));
+	};
+
 	auto addLabel = [&]() -> bool {
 		if (tokenBuf.IsEmpty()) {
-			errorEvent.Broadcast(FCompileError(LOCTEXT("emptyLabel", "A label name must appear before ':'."), lineNumber));
+			reportError(LOCTEXT("emptyLabel", "A label name must appear before ':'."));
 			return false;
 		}
 
 		if (labelMap.Contains(tokenBuf)) {
-			errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-				LOCTEXT("duplicateLabel", "The label {label} is defined more than once."),
-				TEXT("label"), FText::FromString(tokenBuf)), lineNumber));
+			reportError(FText::FormatNamed(
+				LOCTEXT("duplicateLabel", "The label '{label}' has already been defined."),
+				TEXT("label"), FText::FromString(tokenBuf)));
 			return false;
 		}
 
@@ -137,7 +142,7 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 
 	auto resolveInstruction = [&]() -> bool {
 		if (tokenBuf.IsEmpty()) {
-			errorEvent.Broadcast(FCompileError(LOCTEXT("missingInstruction", "Expected an instruction."), lineNumber));
+			reportError(LOCTEXT("missingInstruction", "Expected an instruction."));
 			return false;
 		}
 
@@ -152,7 +157,7 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 				const FString& command = pair.Key;
 				const int32 distance = Algo::LevenshteinDistance(base, command);
 				
-				if (!pair.Value.isUnlocked) continue;
+				if (!pair.Value.getIsAvailable()) continue;
 
 				if (distance < bestDistance) {
 					bestDistance = distance;
@@ -160,22 +165,26 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 				}
 			}
 
-			if (bestDistance <= 2) errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-				LOCTEXT("instructionDoesNotExistWSuggestion", "{instBase} does not exist! Did you mean {suggestion}?"),
+			if (bestDistance <= 2) reportError(FText::FormatNamed(
+				LOCTEXT("instructionDoesNotExistWSuggestion", "Unknown instruction '{instBase}'. Did you mean '{suggestion}'?"),
 				TEXT("instBase"), FText::FromString(base),
-				TEXT("suggestion"), FText::FromString(bestMatch)), lineNumber));
-			else errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-				LOCTEXT("instructionDoesNotExist", "{instBase} does not exist!"),
-				TEXT("instBase"), FText::FromString(base)), lineNumber));
+				TEXT("suggestion"), FText::FromString(bestMatch)));
+			else reportError(FText::FormatNamed(
+				LOCTEXT("instructionDoesNotExist", "Unknown instruction '{instBase}'."),
+				TEXT("instBase"), FText::FromString(base)));
 
 			return false;
 		}
 
 		if (!validDef->getIsAvailable()) {
-			UE_LOG(LogVM, Warning, TEXT("%s base was marked as locked!"), *base);
-			errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-				LOCTEXT("instructionDoesNotExist", "{instBase} does not exist!"),
-				TEXT("instBase"), FText::FromString(base)), lineNumber));
+			if (validDef->isUnlocked) {
+				reportError(FText::FormatNamed(LOCTEXT("instructionIsUnavailable", "The instruction '{instBase}' is not available in this level."), TEXT("instBase"), FText::FromString(base)));
+			}
+			else {
+				reportError(FText::FormatNamed(
+					LOCTEXT("instructionDoesNotExist", "Unknown instruction '{instBase}'."),
+					TEXT("instBase"), FText::FromString(base)));
+			}
 			return false;
 		}
 
@@ -200,9 +209,9 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 				parameterStart = curPos + 1;
 			}
 			else {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-					LOCTEXT("invalidFirstTokenCharacter", "'{character}' is not valid in a label or instruction name."),
-					TEXT("character"), FText::FromString(FString::Chr(curChar))), lineNumber));
+				reportError(FText::FormatNamed(
+					LOCTEXT("invalidFirstTokenCharacter", "'{character}' is not valid in an instruction or label name. Names may only contain letters A-Z."),
+					TEXT("character"), FText::FromString(FString::Chr(curChar))));
 				return false;
 			}
 
@@ -217,8 +226,8 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 				state = EParseStateVM::instruction;
 			}
 			else {
-				errorEvent.Broadcast(FCompileError(
-					LOCTEXT("invalidCharacterAfterLabel", "Expected an instruction after the label."), lineNumber));
+				reportError(
+					LOCTEXT("invalidCharacterAfterLabel", "Expected an instruction after the label, or the end of the line."));
 				return false;
 			}
 
@@ -233,9 +242,9 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 				parameterStart = curPos + 1;
 			}
 			else {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-					LOCTEXT("invalidInstructionCharacter", "'{character}' is not valid in an instruction name."),
-					TEXT("character"), FText::FromString(FString::Chr(curChar))), lineNumber));
+				reportError(FText::FormatNamed(
+					LOCTEXT("invalidInstructionCharacter", "'{character}' is not valid in an instruction name. Instruction names may only contain letters A-Z."),
+					TEXT("character"), FText::FromString(FString::Chr(curChar))));
 				return false;
 			}
 
@@ -274,90 +283,49 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 	TCHAR firstChar;
 
 	if (params.Num() != validDef->params.Num()) {
-		if (params.Num() < validDef->params.Num()) {
-			errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-				LOCTEXT("tooFewParams", "There were too few parameters for the {base} command! Expected: {expected}"),
-				TEXT("base"), FText::FromString(base),
-				TEXT("expected"), FText::FromString(validDef->toString())), lineNumber));
-
-			UE_LOG(LogVM, Error, TEXT("There were too few params for the %s command when verifying a %s! Expected: %s"),
-				*base, *line, *validDef->toString());
-		}
-		else {
-			errorEvent.Broadcast(FCompileError(FText::FormatNamed(
-				LOCTEXT("tooManyParams", "There were too many parameters for the {base} command! Expected: {expected}"),
-				TEXT("base"), FText::FromString(base),
-				TEXT("expected"), FText::FromString(validDef->toString())), lineNumber));
-
-			UE_LOG(LogVM, Error, TEXT("There were too many params for the %s command when verifying a %s! Expected: %s"),
-				*base, *line, *validDef->toString());
-		}
-
+		reportError(FText::FormatNamed(
+			LOCTEXT("incorrectParamCount", "{base} expects {expectedCount} {expectedCount}|plural(one=parameter,other=parameters), but received {actualCount}. Expected syntax: {expected}"),
+			TEXT("base"), FText::FromString(base),
+			TEXT("expectedCount"), validDef->params.Num(),
+			TEXT("actualCount"), params.Num(),
+			TEXT("expected"), FText::FromString(validDef->toString())));
 		return false;
 	}
 
 	static const FTextFormat notAnAddrFormat(
-		LOCTEXT(
-			"notAnAddr",
-			"The command {base} expects an address for parameter number {paramNum}. "
-			"{got} is not a recognized address! Expected 'R' or 'P' followed by an integer. Example: R0"
-		)
+		LOCTEXT("notAnAddr", "Parameter {paramNum} of {base} must be a register or port address. '{got}' is invalid. Use R or P followed by a non-negative integer, such as R0 or P0.")
 	);
 
 	static const FTextFormat notAValueFormat(
-		LOCTEXT(
-			"notAValue",
-			"The command {base} expects a value for parameter number {paramNum}. "
-			"{got} is not an integer! Expected a whole value between -2,147,483,648 and 2,147,483,647. Example: 69"
-		)
+		LOCTEXT("notAValue", "Parameter {paramNum} of {base} must be a literal integer. '{got}' is invalid. Examples: 42, 0 or -5.")
 	);
 
 	static const FTextFormat notAnAddrOrValueValueFormat(
-		LOCTEXT(
-			"notAnAddrOrValueValue",
-			"The command {base} expects either a value or an address for parameter number {paramNum}. "
-			"{got} is not an integer! Expected a whole value between -2,147,483,648 and 2,147,483,647. Example: 69"
-		)
+		LOCTEXT("notAnAddrOrValueValue", "Parameter {paramNum} of {base} must be a register, port, or literal integer. '{got}' is invalid. Examples: R0, P0 or 42.")
 	);
 
 	static const FTextFormat notAnAddrOrValueAddrFormat(
-		LOCTEXT(
-			"notAnAddrOrValueAddr",
-			"The command {base} expects either a value or an address for parameter number {paramNum}. "
-			"{got} is not a recognized address! Expected 'R' or 'P' followed by an integer. Example: R0"
-		)
+		LOCTEXT("notAnAddrOrValueAddr", "Parameter {paramNum} of {base} contains an invalid register or port address: '{got}'. Use R or P followed by a non-negative integer, such as R0 or P0.")
+	);
+
+	static const FTextFormat integerOutOfRangeFormat(
+		LOCTEXT("integerOutOfRange", "Parameter {paramNum} of {base}: '{got}' is outside the supported integer range of -2,147,483,648 to 2,147,483,647.")
 	);
 
 	static const FTextFormat portOutOfBoundsFormat(
-		LOCTEXT(
-			"portOutOfBounds",
-			"When parsing the port for parameter number {paramNum}. "
-			"P{got} is out of bounds, this machine has ports 0 through {max}."
-		)
+		LOCTEXT("portOutOfBounds", "Parameter {paramNum}: '{got}' does not exist on this machine. Available ports: P0 through P{max}.")
 	);
 
 	static const FTextFormat regOutOfBoundsFormat(
-		LOCTEXT(
-			"regOutOfBounds",
-			"When parsing the register for parameter number {paramNum}. "
-			"R{got} is out of bounds, this machine has registers 0 through {max}."
-		)
+		LOCTEXT("regOutOfBounds", "Parameter {paramNum}: '{got}' does not exist on this machine. Available registers: R0 through R{max}.")
 	);
 
 	static const FTextFormat addrNegFormat(
-		LOCTEXT(
-			"addrNeg",
-			"When parsing the address for parameter number {paramNum}. "
-			"The address id cannot be negative."
-		)
+		LOCTEXT("addrNeg", "Parameter {paramNum}: Register and port IDs cannot be negative ('{got}').")
 	);
 
 	static const FTextFormat notALabelFormat(
-		LOCTEXT(
-			"notALabel",
-			"The command {base} expects a label for parameter number {paramNum}. "
-			"{got} is not a recognized label! Labels may only contain letters."
-		)
+		LOCTEXT("notALabel", "Parameter {paramNum} of {base} must be a label name. '{got}' is invalid. Label names may only contain letters A-Z. Example: LOOP.")
 	);
 
 	for (const Fparameter& expectedParam : validDef->params) {
@@ -369,61 +337,60 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 			firstChar = curParam[0];
 
 			if (firstChar != 'R' && firstChar != 'P') {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+				reportError(FText::FormatNamed(
 					notAnAddrFormat,
 					TEXT("base"), FText::FromString(base),
 					TEXT("paramNum"), counter + 1,
-					TEXT("got"), FText::FromString(curParam)), lineNumber));
+					TEXT("got"), FText::FromString(curParam)));
 
-				UE_LOG(LogVM, Warning, TEXT("Could not find 'R' or 'P' when parsing an address only field! Line: %s"), *line);
 				return false;
 			}
 
 			const TCHAR* numberStart = *curParam + 1;
 			const int64 parsedAddress = FCString::Strtoi64(numberStart, &end, 10);
 
-			if (end == numberStart || *end != '\0' || parsedAddress < MIN_int32 || parsedAddress > MAX_int32) {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+			if (end == numberStart || *end != '\0') {
+				reportError(FText::FormatNamed(
 					notAnAddrFormat,
 					TEXT("base"), FText::FromString(base),
 					TEXT("paramNum"), counter + 1,
-					TEXT("got"), FText::FromString(curParam)), lineNumber));
+					TEXT("got"), FText::FromString(curParam)));
 
-				UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for the address ID! Line: %s"), *line);
 				return false;
 			}
 
 			if (parsedAddress < 0) {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+				reportError(FText::FormatNamed(
 					addrNegFormat,
-					TEXT("paramNum"), counter + 1), lineNumber));
+					TEXT("paramNum"), counter + 1,
+					TEXT("got"), FText::FromString(curParam)));
 				return false;
 			}
 
-			const uint32 address = static_cast<uint32>(parsedAddress);
+			const int64 address = parsedAddress;
 
 			if (firstChar == 'R') {
-				if (address > maxReg) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+				if (address > maxReg || address > MAX_int32) {
+					reportError(FText::FormatNamed(
 						regOutOfBoundsFormat,
 						TEXT("paramNum"), counter + 1,
-						TEXT("got"), address,
-						TEXT("max"), maxReg), lineNumber));
+						TEXT("got"), FText::FromString(curParam),
+						TEXT("max"), FText::FromString(FString::Printf(TEXT("%u"), maxReg))));
 					return false;
 				}
 			}
 			else {
 				if (address > maxPort) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+					reportError(FText::FormatNamed(
 						portOutOfBoundsFormat,
 						TEXT("paramNum"), counter + 1,
-						TEXT("got"), address,
-						TEXT("max"), maxPort), lineNumber));
+						TEXT("got"), FText::FromString(curParam),
+						TEXT("max"), FText::FromString(FString::FromInt(maxPort))));
 					return false;
 				}
 			}
 
-			if (!compiledInstruction.addParam(FopperandValue(firstChar, address))) return false;
+			if (!compiledInstruction.addParam(FopperandValue(firstChar, static_cast<int32>(address)))) return false;
 			break;
 		}
 
@@ -431,14 +398,22 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 			const TCHAR* numberStart = *curParam;
 			const int64 parsedValue = FCString::Strtoi64(numberStart, &end, 10);
 
-			if (end == numberStart || *end != '\0' || parsedValue < MIN_int32 || parsedValue > MAX_int32) {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+			if (end == numberStart || *end != '\0') {
+				reportError(FText::FormatNamed(
 					notAValueFormat,
 					TEXT("base"), FText::FromString(base),
 					TEXT("paramNum"), counter + 1,
-					TEXT("got"), FText::FromString(curParam)), lineNumber));
+					TEXT("got"), FText::FromString(curParam)));
 
-				UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for value only parameter! Line: %s"), *line);
+				return false;
+			}
+
+			if (parsedValue < MIN_int32 || parsedValue > MAX_int32) {
+				reportError(FText::FormatNamed(
+					integerOutOfRangeFormat,
+					TEXT("base"), FText::FromString(base),
+					TEXT("paramNum"), counter + 1,
+					TEXT("got"), FText::FromString(curParam)));
 				return false;
 			}
 
@@ -459,20 +434,19 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 			}
 
 			if (!validLabel) {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+				reportError(FText::FormatNamed(
 					notALabelFormat,
 					TEXT("base"), FText::FromString(base),
 					TEXT("paramNum"), counter + 1,
-					TEXT("got"), FText::FromString(curParam)), lineNumber));
+					TEXT("got"), FText::FromString(curParam)));
 				return false;
 			}
 
 			const uint32 unsignedLineNumber = static_cast<uint32>(lineNumber);
 
 			if (reverseLabelMap.Contains(unsignedLineNumber)) {
-				errorEvent.Broadcast(FCompileError(
-					LOCTEXT("multipleLabelParams", "An instruction cannot currently contain more than one label parameter."),
-					lineNumber));
+				reportError(
+					LOCTEXT("multipleLabelParams", "An instruction cannot currently contain more than one label parameter."));
 				return false;
 			}
 
@@ -487,14 +461,22 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 				const TCHAR* numberStart = *curParam;
 				const int64 parsedValue = FCString::Strtoi64(numberStart, &end, 10);
 
-				if (end == numberStart || *end != '\0' || parsedValue < MIN_int32 || parsedValue > MAX_int32) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+				if (end == numberStart || *end != '\0') {
+					reportError(FText::FormatNamed(
 						notAnAddrOrValueValueFormat,
 						TEXT("base"), FText::FromString(base),
 						TEXT("paramNum"), counter + 1,
-						TEXT("got"), FText::FromString(curParam)), lineNumber));
+						TEXT("got"), FText::FromString(curParam)));
 
-					UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for address or value parameter! Line: %s"), *line);
+					return false;
+				}
+
+				if (parsedValue < MIN_int32 || parsedValue > MAX_int32) {
+					reportError(FText::FormatNamed(
+						integerOutOfRangeFormat,
+						TEXT("base"), FText::FromString(base),
+						TEXT("paramNum"), counter + 1,
+						TEXT("got"), FText::FromString(curParam)));
 					return false;
 				}
 
@@ -506,321 +488,56 @@ bool UVM::verifyLine2(FString line, FcompiledInstruction& compiledInstruction, i
 				const TCHAR* numberStart = *curParam + 1;
 				const int64 parsedAddress = FCString::Strtoi64(numberStart, &end, 10);
 
-				if (end == numberStart || *end != '\0' || parsedAddress < MIN_int32 || parsedAddress > MAX_int32) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+				if (end == numberStart || *end != '\0') {
+					reportError(FText::FormatNamed(
 						notAnAddrOrValueAddrFormat,
 						TEXT("base"), FText::FromString(base),
 						TEXT("paramNum"), counter + 1,
-						TEXT("got"), FText::FromString(curParam)), lineNumber));
+						TEXT("got"), FText::FromString(curParam)));
 
-					UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for the address ID in address or value parameter! Line: %s"), *line);
 					return false;
 				}
 
 				if (parsedAddress < 0) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+					reportError(FText::FormatNamed(
 						addrNegFormat,
-						TEXT("paramNum"), counter + 1), lineNumber));
+						TEXT("paramNum"), counter + 1,
+						TEXT("got"), FText::FromString(curParam)));
 					return false;
 				}
 
-				const uint32 address = static_cast<uint32>(parsedAddress);
+				const int64 address = parsedAddress;
 
 				if (firstChar == 'R') {
-					if (address > maxReg) {
-						errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+					if (address > maxReg || address > MAX_int32) {
+						reportError(FText::FormatNamed(
 							regOutOfBoundsFormat,
 							TEXT("paramNum"), counter + 1,
-							TEXT("got"), address,
-							TEXT("max"), maxReg), lineNumber));
+							TEXT("got"), FText::FromString(curParam),
+							TEXT("max"), FText::FromString(FString::Printf(TEXT("%u"), maxReg))));
 						return false;
 					}
 				}
 				else {
 					if (address > maxPort) {
-						errorEvent.Broadcast(FCompileError(FText::FormatNamed(
+						reportError(FText::FormatNamed(
 							portOutOfBoundsFormat,
 							TEXT("paramNum"), counter + 1,
-							TEXT("got"), address,
-							TEXT("max"), maxPort), lineNumber));
+							TEXT("got"), FText::FromString(curParam),
+							TEXT("max"), FText::FromString(FString::FromInt(maxPort))));
 						return false;
 					}
 				}
 
-				if (!compiledInstruction.addParam(FopperandValue(firstChar, address))) return false;
+				if (!compiledInstruction.addParam(FopperandValue(firstChar, static_cast<int32>(address)))) return false;
 			}
 
 			break;
 		}
 
 		default:
-			UE_LOG(LogVM, Error, TEXT("Unhandled EparameterType in verifyLine!"));
+			UE_LOG(LogVM, Error, TEXT("Unhandled EparameterType in verifyLine2!"));
 			return false;
-		}
-
-		counter++;
-	}
-
-	return true;
-}
-
-bool UVM::verifyLine(FString line, FcompiledInstruction& compiledInstruction, int32 lineNumber) {
-	line = line.ToUpper();
-
-	if (line.TrimStartAndEnd().IsEmpty()) {
-		compiledInstruction.opCode = EopCode::empty;
-		return true;
-	}
-
-	static const FRegexPattern lineCheckerPattern(R"(^([A-Z]+)(( +([RP]\d+|-?\d+))+$))");
-
-	FRegexMatcher matcher(lineCheckerPattern, line);
-
-	if (!matcher.FindNext()) {
-		errorEvent.Broadcast(FCompileError(LOCTEXT("regexError", "Does not match the expected command format."), lineNumber));
-		return false;
-	}
-
-	FString base = matcher.GetCaptureGroup(1).ToUpper();
-	FinstructionDefinition* validDef = instructionSet.Find(base);
-
-	if (!validDef) {
-		int32 bestDistance = MAX_int32;
-		FString bestMatch;
-
-		for (const auto& pair : instructionSet) {
-			const FString& command = pair.Key;
-			const int32 distance = Algo::LevenshteinDistance(base, command);
-
-			if (distance < bestDistance) {
-				bestDistance = distance;
-				bestMatch = command;
-			}
-		}
-
-		if (bestDistance <= 2) errorEvent.Broadcast(FCompileError(FText::FormatNamed(LOCTEXT("instructionDoesNotExistWSuggestion", "{instBase} does not exist! Did you mean {suggestion}?"), TEXT("instBase"), FText::FromString(base), TEXT("suggestion"), FText::FromString(bestMatch)), lineNumber));
-		else errorEvent.Broadcast(FCompileError(FText::FormatNamed(LOCTEXT("instructionDoesNotExist", "{instBase} does not exist!"), TEXT("instBase"), FText::FromString(base)), lineNumber));
-
-		return false;
-	}
-
-	if (!validDef->isUnlocked) {
-		UE_LOG(LogVM, Warning, TEXT("%s base was marked as locked!"), *base);
-		return false;
-	}
-
-	compiledInstruction.opCode = validDef->opCode;
-
-	FString paramString = matcher.GetCaptureGroup(2);
-	TArray<FString> params;
-	paramString.ParseIntoArray(params, TEXT(" "));
-
-	int32 counter = 0;
-	FString curParam;
-	TCHAR* end;
-	TCHAR firstChar;
-
-	if (params.Num() != validDef->params.Num()) {
-		if (params.Num() < validDef->params.Num()) {
-			errorEvent.Broadcast(FCompileError(FText::FormatNamed(LOCTEXT("tooFewParams", "There were too few parameters for the {base} command! Expected: {expected}"), TEXT("base"), FText::FromString(base), TEXT("expected"), FText::FromString(validDef->toString())), lineNumber));
-
-			UE_LOG(LogVM, Error, TEXT("There were too few params for the %s command when verifying a %s! Expected: %s"), *base, *line, *validDef->toString());
-		} else {
-			errorEvent.Broadcast(FCompileError(FText::FormatNamed(LOCTEXT("tooManyParams", "There were too many parameters for the {base} command! Expected: {expected}" ), TEXT("base"), FText::FromString(base), TEXT("expected"), FText::FromString(validDef->toString())), lineNumber));
-
-			UE_LOG(LogVM, Error, TEXT("There were too many params for the %s command when verifying a %s! Expected: %s"), *base, *line, *validDef->toString());
-		}
-
-		return false;
-	}
-
-	static const FTextFormat notAnAddrFormat(
-		LOCTEXT(
-			"notAnAddr",
-			"The command {base} expects an address for parameter number {paramNum}. "
-			"{got} is not a recognized address! Expected 'R' or 'P' followed by an integer. Example: R0"
-		)
-	);
-
-	static const FTextFormat notAValueFormat(
-		LOCTEXT(
-			"notAValue",
-			"The command {base} expects a value for parameter number {paramNum}. "
-			"{got} is not an integer! Expected a whole value between -2,147,483,648 and 2,147,483,647. Example: 69"
-		)
-	);
-
-	static const FTextFormat notAnAddrOrValueValueFormat(
-		LOCTEXT(
-			"notAnAddrOrValueValue",
-			"The command {base} expects either a value or an address for parameter number {paramNum}. "
-			"{got} is not an integer! Expected a whole value between -2,147,483,648 and 2,147,483,647. Example: 69"
-		)
-	);
-
-	static const FTextFormat notAnAddrOrValueAddrFormat(
-		LOCTEXT(
-			"notAnAddrOrValueAddr",
-			"The command {base} expects either a value or an address for parameter number {paramNum}. "
-			"{got} is not a recognized address! Expected 'R' or 'P' followed by an integer. Example: R0"
-		)
-	);
-
-	static const FTextFormat portOutOfBoundsFormat(
-		LOCTEXT(
-			"portOutOfBounds",
-			"When parsing the port for parameter number {paramNum}. "
-			"P{got} is out of bounds, this machine has ports 0 through {max}."
-		)
-	);
-
-	static const FTextFormat regOutOfBoundsFormat(
-		LOCTEXT(
-			"regOutOfBounds",
-			"When parsing the register for parameter number {paramNum}. "
-			"R{got} is out of bounds, this machine has registers 0 through {max}."
-		)
-	);
-
-	static const FTextFormat addrNegFormat(
-		LOCTEXT(
-			"addrNeg",
-			"When parsing the address for parameter number {paramNum}. "
-			"The address id cannot be negative."
-		)
-	);
-
-	for (const Fparameter& expectedParam : validDef->params) {
-		curParam = params[counter];
-		const EparameterType type = expectedParam.type;
-
-		switch (type) {
-		case EparameterType::addr: {
-			firstChar = curParam[0];
-
-			if (firstChar != 'R' && firstChar != 'P') {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(notAnAddrFormat, TEXT("base"), FText::FromString(base), TEXT("paramNum"), counter + 1, TEXT("got"), FText::FromString(curParam)), lineNumber));
-
-				UE_LOG(LogVM, Warning, TEXT("Could not find 'R' or 'P' when parsing an address only field! Line: %s"), *line);
-
-				return false;
-			}
-
-			const TCHAR* numberStart = *curParam + 1;
-			const int64 parsedAddress = FCString::Strtoi64(numberStart, &end, 10);
-
-			if (end == numberStart || *end != '\0' || parsedAddress < MIN_int32 || parsedAddress > MAX_int32) {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(notAnAddrFormat, TEXT("base"), FText::FromString(base), TEXT("paramNum"), counter + 1, TEXT("got"), FText::FromString(curParam)), lineNumber));
-
-				UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for the address ID! Line: %s"), *line);
-
-				return false;
-			}
-
-			if (parsedAddress < 0) {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(addrNegFormat, TEXT("paramNum"), counter + 1), lineNumber));
-				return false;
-			}
-
-			const uint32 address = static_cast<uint32>(parsedAddress);
-			if (firstChar == 'R') {
-				if (address > maxReg) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(regOutOfBoundsFormat, TEXT("paramNum"), counter + 1, TEXT("got"), address, TEXT("max"), maxReg), lineNumber));
-					return false;
-				}
-			}
-			else {
-				if (address > maxPort) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(portOutOfBoundsFormat, TEXT("paramNum"), counter + 1, TEXT("got"), address, TEXT("max"), maxPort), lineNumber));
-					return false;
-				}
-			}
-
-			if (!compiledInstruction.addParam(FopperandValue(firstChar, address))) return false;
-
-			break;
-		}
-
-		case EparameterType::value: {
-			const TCHAR* numberStart = *curParam;
-
-			const int64 parsedValue = FCString::Strtoi64(numberStart, &end, 10);
-
-			if (end == numberStart || *end != '\0' || parsedValue < MIN_int32 || parsedValue > MAX_int32) {
-				errorEvent.Broadcast(FCompileError(FText::FormatNamed(notAValueFormat, TEXT("base"), FText::FromString(base), TEXT("paramNum"), counter + 1, TEXT("got"), FText::FromString(curParam)), lineNumber));
-
-				UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for value only parameter! Line: %s"), *line);
-
-				return false;
-			}
-
-			const int32 value = static_cast<int32>(parsedValue);
-
-			if (!compiledInstruction.addParam(FopperandValue(EopperandType::value, value))) return false;
-
-			break;
-		}
-
-		case EparameterType::label: {
-			UE_LOG(LogVM, Error, TEXT("Label not implemented yet!"));
-			return false;
-		}
-
-		case EparameterType::addrOrValue: {
-			firstChar = curParam[0];
-
-			if (firstChar != 'R' && firstChar != 'P') {
-				const TCHAR* numberStart = *curParam;
-				const int64 parsedValue = FCString::Strtoi64(numberStart, &end, 10);
-
-				if (end == numberStart || *end != '\0' || parsedValue < MIN_int32 || parsedValue > MAX_int32) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(notAnAddrOrValueValueFormat, TEXT("base"), FText::FromString(base), TEXT("paramNum"), counter + 1, TEXT("got"), FText::FromString(curParam)), lineNumber));
-					UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for address or value parameter! Line: %s"), *line);
-					return false;
-				}
-
-				const int32 value = static_cast<int32>(parsedValue);
-
-				if (!compiledInstruction.addParam(FopperandValue(EopperandType::value, value))) return false;
-			} else {
-				const TCHAR* numberStart = *curParam + 1;
-				const int64 parsedAddress = FCString::Strtoi64(numberStart, &end, 10);
-
-				if (end == numberStart || *end != '\0' || parsedAddress < MIN_int32 || parsedAddress > MAX_int32) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(notAnAddrOrValueAddrFormat, TEXT("base"), FText::FromString(base), TEXT("paramNum"), counter + 1, TEXT("got"), FText::FromString(curParam)), lineNumber));
-					UE_LOG(LogVM, Warning, TEXT("Could not parse a valid int32 for the address ID in address or value parameter! Line: %s"), *line);
-					return false;
-				}
-
-				if (parsedAddress < 0) {
-					errorEvent.Broadcast(FCompileError(FText::FormatNamed(addrNegFormat, TEXT("paramNum"), counter + 1), lineNumber));
-					return false;
-				}
-
-				const uint32 address = static_cast<uint32>(parsedAddress);
-				if (firstChar == 'R') {
-					if (address > maxReg) {
-						errorEvent.Broadcast(FCompileError(FText::FormatNamed(regOutOfBoundsFormat, TEXT("paramNum"), counter + 1, TEXT("got"), address, TEXT("max"), maxReg), lineNumber));
-						return false;
-					}
-				}
-				else {
-					if (address > maxPort) {
-						errorEvent.Broadcast(FCompileError(FText::FormatNamed(portOutOfBoundsFormat, TEXT("paramNum"), counter + 1, TEXT("got"), address, TEXT("max"), maxPort), lineNumber));
-						return false;
-					}
-				}
-
-				if (!compiledInstruction.addParam(FopperandValue(firstChar, address))) return false;
-			}
-
-			break;
-		}
-
-		default: {
-			UE_LOG(LogVM, Error, TEXT("Unhandled EparameterType in verifyLine!"));
-			return false;
-		}
 		}
 
 		counter++;
@@ -832,7 +549,8 @@ bool UVM::verifyLine(FString line, FcompiledInstruction& compiledInstruction, in
 bool UVM::compileProgram(FString program, TArray<FcompiledInstruction>& instructions)
 {
 	if (program.TrimStartAndEnd().IsEmpty()) {
-		errorEvent.Broadcast(FCompileError(LOCTEXT("emptyProgram", "Program cannot be empty!"), 0));
+		UE_LOG(LogVM, Warning, TEXT("Compilation failed: program is empty."));
+		errorEvent.Broadcast(FCompileError(LOCTEXT("emptyProgram", "Your program is empty."), 0));
 		return false;
 	}
 	TArray<FString> lines;
@@ -853,7 +571,8 @@ bool UVM::compileProgram(FString program, TArray<FcompiledInstruction>& instruct
 			instructions[lineNum].addParam(FopperandValue(EopperandType::value, labelMap[label]));
 		}
 		else {
-			errorEvent.Broadcast(FCompileError(FText::FormatNamed(LOCTEXT("labelNotExist", "The label '{label}' does not exist!"), TEXT("label"), FText::FromString(label)), lineNum));
+			UE_LOG(LogVM, Warning, TEXT("Compile error on line %u: Label '%s' has not been defined."), lineNum + 1, *label);
+			errorEvent.Broadcast(FCompileError(FText::FormatNamed(LOCTEXT("labelNotExist", "The label '{label}' has not been defined."), TEXT("label"), FText::FromString(label)), lineNum));
 			return false;
 		}
 	}
@@ -865,49 +584,87 @@ bool UVM::compileProgram(FString program, TArray<FcompiledInstruction>& instruct
 
 bool UVM::executeInstruction(FcompiledInstruction& instruction)
 {
+	// Check in 64-bit arithmetic before narrowing to the machine's signed 32-bit value.
+	auto writeArithmeticResult = [&](const TCHAR* name, FopperandValue destination, int64 result) -> bool {
+		if (result < MIN_int32 || result > MAX_int32) {
+			raiseInterrupt(FString::Printf(TEXT("Integer overflow: %s produced %lld. The result is outside the supported integer range of -2,147,483,648 to 2,147,483,647."), name, static_cast<long long>(result)));
+			return false;
+		}
+		writeValue(destination, static_cast<int32>(result));
+		return !interrupt;
+	};
+
+	// A port read consumes a value. Always evaluate sources from left to right.
+	// Reads that succeeded before an error are intentionally not rolled back.
 	switch (instruction.opCode)
 	{
-	case EopCode::add:
-		writeValue(instruction.op3, readOperand(instruction.op1) + readOperand(instruction.op2));
+	case EopCode::add: {
+		const int32 firstValue = readOperand(instruction.op1);
+		if (interrupt) return false;
+		const int32 secondValue = readOperand(instruction.op2);
+		if (interrupt) return false;
+		return writeArithmeticResult(TEXT("ADD"), instruction.op3, static_cast<int64>(firstValue) + static_cast<int64>(secondValue));
+	}
+	case EopCode::sub: {
+		const int32 firstValue = readOperand(instruction.op1);
+		if (interrupt) return false;
+		const int32 secondValue = readOperand(instruction.op2);
+		if (interrupt) return false;
+		return writeArithmeticResult(TEXT("SUB"), instruction.op3, static_cast<int64>(firstValue) - static_cast<int64>(secondValue));
+	}
+	case EopCode::mul: {
+		const int32 firstValue = readOperand(instruction.op1);
+		if (interrupt) return false;
+		const int32 secondValue = readOperand(instruction.op2);
+		if (interrupt) return false;
+		return writeArithmeticResult(TEXT("MUL"), instruction.op3, static_cast<int64>(firstValue) * static_cast<int64>(secondValue));
+	}
+	case EopCode::mov: {
+		const int32 value = readOperand(instruction.op1);
+		if (interrupt) return false;
+		writeValue(instruction.op2, value);
 		break;
-	case EopCode::mov:
-		writeValue(instruction.op2, readOperand(instruction.op1));
-		break;
+	}
+	case EopCode::neg: {
+		const int32 value = readOperand(instruction.op1);
+		if (interrupt) return false;
+		return writeArithmeticResult(TEXT("NEG"), instruction.op1, -static_cast<int64>(value));
+	}
 	case EopCode::gt:
-		if (readOperand(instruction.op1) > readOperand(instruction.op2)) pc = readOperand(instruction.op3);
-		stateChanged.Broadcast();
-		break;
 	case EopCode::lt:
-		if (readOperand(instruction.op1) < readOperand(instruction.op2)) pc = readOperand(instruction.op3);
-		stateChanged.Broadcast();
-		break;
 	case EopCode::gte:
-		if (readOperand(instruction.op1) >= readOperand(instruction.op2)) pc = readOperand(instruction.op3);
-		stateChanged.Broadcast();
-		break;
 	case EopCode::lte:
-		if (readOperand(instruction.op1) <= readOperand(instruction.op2)) pc = readOperand(instruction.op3);
+	case EopCode::eq: {
+		const int32 firstValue = readOperand(instruction.op1);
+		if (interrupt) return false;
+		const int32 secondValue = readOperand(instruction.op2);
+		if (interrupt) return false;
+		bool shouldJump = false;
+		switch (instruction.opCode) {
+		case EopCode::gt:  shouldJump = firstValue > secondValue; break;
+		case EopCode::lt:  shouldJump = firstValue < secondValue; break;
+		case EopCode::gte: shouldJump = firstValue >= secondValue; break;
+		case EopCode::lte: shouldJump = firstValue <= secondValue; break;
+		case EopCode::eq:  shouldJump = firstValue == secondValue; break;
+		default: break;
+		}
+		if (shouldJump) {
+			const int32 target = readOperand(instruction.op3);
+			if (interrupt) return false;
+			pc = target;
+		}
 		stateChanged.Broadcast();
 		break;
-	case EopCode::sub:
-		writeValue(instruction.op3, readOperand(instruction.op1) - readOperand(instruction.op2));
-		break;
-	case EopCode::neg:
-		writeValue(instruction.op1, -(readOperand(instruction.op1)));
-		break;
-	case EopCode::jmp:
-		pc = readOperand(instruction.op1);
+	}
+	case EopCode::jmp: {
+		const int32 target = readOperand(instruction.op1);
+		if (interrupt) return false;
+		pc = target;
 		stateChanged.Broadcast();
 		break;
-	case EopCode::eq:
-		if (readOperand(instruction.op1) == readOperand(instruction.op2)) pc = readOperand(instruction.op3);
-		stateChanged.Broadcast();
-		break;
-	case EopCode::mul:
-		writeValue(instruction.op3, readOperand(instruction.op1) * readOperand(instruction.op2));
-		break;
+	}
 	default:
-		UE_LOG(LogVM, Error, TEXT("Unhandled command!"));
+		UE_LOG(LogVM, Error, TEXT("Unhandled opcode: %d."), static_cast<int32>(instruction.opCode));
 		return false;
 	}
 	return !interrupt;
@@ -916,7 +673,7 @@ bool UVM::executeInstruction(FcompiledInstruction& instruction)
 void UVM::registerInstruction(FinstructionDefinition newInstruction) {
 	FinstructionDefinition* validDef = instructionSet.Find(newInstruction.base);
 	if (validDef) {
-		UE_LOG(LogVM, Error, TEXT("Could not add \'%s\' to instruction set because base \'%s\' is already there!"), *newInstruction.toString(), *validDef->toString());
+		UE_LOG(LogVM, Error, TEXT("Could not register instruction %s: base %s is already registered."), *newInstruction.toString(), *validDef->base);
 	}
 	else {
 		instructionSet.Add(newInstruction.base, newInstruction);
@@ -1000,12 +757,6 @@ void UVM::programRunner()
 bool UVM::stepProgram() {
 	if (!ranWithoutErrors) return false;
 	interrupt = false;
-	if (stepCount > loopDetectionLimit) {
-		ranWithoutErrors = false;
-		runtimeErrorEvent.Broadcast(FRuntimeError(FText::FromString(FString::Printf(TEXT("Execution stopped after %d instructions. Your program may contain an infinite loop or may be taking too long to finish."), loopDetectionLimit))));
-		stopProgram();
-		return false;
-	}
 	if (!runningProgram) return false;
 	if (!curProgram.IsValidIndex(pc)) {
 		stopProgram();
@@ -1016,6 +767,12 @@ bool UVM::stepProgram() {
 			stopProgram();
 			return false;
 		}
+	}
+	if (stepCount >= loopDetectionLimit) {
+		ranWithoutErrors = false;
+		raiseInterrupt(FString::Printf(TEXT("Execution stopped after %u instructions. Your program may contain an infinite loop or may be taking too long to finish."), loopDetectionLimit));
+		stopProgram();
+		return false;
 	}
 	if (!executeInstruction(curProgram[pc++])) {
 		ranWithoutErrors = false;
@@ -1120,7 +877,7 @@ bool UVM::unlockInstruction(FString toUpdate)
 		return true;
 	}
 	else {
-		UE_LOG(LogVM, Warning, TEXT("%s has not been registered yet, cannot unlock it."), *(inst->base));
+		UE_LOG(LogVM, Warning, TEXT("%s has not been registered yet, cannot unlock it."), *toUpdate);
 		return false;
 	}
 }
@@ -1130,14 +887,14 @@ bool UVM::setInstructionActive(FString toUpdate, bool newActive)
 	FinstructionDefinition* inst = instructionSet.Find(toUpdate);
 	if (inst) {
 		if (inst->isActive == newActive) {
-			UE_LOG(LogVM, Warning, TEXT("Setting active state for instruction %s to %s creates no change!"), *(inst->base), newActive ? TEXT("locked") : TEXT("unlocked"));
+			UE_LOG(LogVM, Warning, TEXT("Setting active state for instruction %s to %s creates no change!"), *(inst->base), newActive ? TEXT("active") : TEXT("inactive"));
 			return false;
 		}
 		inst->isActive = newActive;
 		return true;
 	}
 	else {
-		UE_LOG(LogVM, Warning, TEXT("%s has not been registered yet, cannot update its active state."), *(inst->base));
+		UE_LOG(LogVM, Warning, TEXT("%s has not been registered yet, cannot update its active state."), *toUpdate);
 		return false;
 	}
 }
